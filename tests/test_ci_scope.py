@@ -574,6 +574,7 @@ def test_automatic_ci_keeps_linux_independent_and_gates_the_optional_matrices() 
     assert linux["env"]["FASTMCP_MCP_CAMELCASE_COMPAT"] == "false"
     linux_run = _runs(linux)
     assert "--dist loadgroup" in linux_run
+    assert "faulthandler_timeout=120" in linux_run
     assert "test_retained_leader_pidfd_signals_its_group_after_reaping" in linux_run
     assert "--with-deps" in linux_run
     assert "--no-shell" in linux_run

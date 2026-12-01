@@ -291,7 +291,9 @@ jobs:
       - name: Run tests
         env:
           DISPLAY: ":99"
-        run: uv run pytest --cov --cov-report=term-missing -n auto --dist loadgroup -v -s
+        run: >-
+          uv run pytest --cov --cov-report=term-missing -n auto --dist loadgroup
+          -o faulthandler_timeout=120 -v -s
 
       # Identity tests write first-navigation diagnostics here on GitHub
       # Actions. Always, so a red run keeps them.
