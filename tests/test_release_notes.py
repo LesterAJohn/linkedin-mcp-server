@@ -492,6 +492,7 @@ def test_notes_are_composed_before_anything_is_published() -> None:
     check = jobs["check-version-bump"]
     names = [step.get("name") for step in check["steps"]]
 
+    assert check["if"] == "github.repository == 'stickerdaniel/linkedin-mcp-server'"
     # The author lookup reads pull requests with the job's own token.
     assert check["permissions"] == {"contents": "read", "pull-requests": "read"}
     assert names.index("Check if version was bumped") < names.index(
