@@ -189,6 +189,84 @@ def register_job_tools(
 
     @mcp.tool(
         timeout=tool_timeout,
+        title="Submit Easy Apply",
+        annotations={
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
+        tags={"job"},
+    )
+    @tool_errors
+    async def submit_easy_apply(
+        job_id: str,
+        ctx: Context,
+        answers: dict[str, str | bool | list[str]] | None = None,
+        follow_company: bool = False,
+        confirm_submit: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Answer a job posting's Easy Apply form, and send it when asked to.
+
+        Read the form with get_easy_apply_form first: answers are keyed by the
+        exact field labels it returned. Nothing is inferred or defaulted. A
+        field no answer names keeps whatever LinkedIn prefilled, and an answer
+        no field wears, an option that does not exist or a required field left
+        empty stops the run before anything is sent.
+
+        confirm_submit is the only thing that clicks Submit, and it does so
+        only once every step was reached with its required fields answered.
+        Without it the form is filled, read back and the draft discarded, which
+        rehearses the application without sending it.
+
+        Every run writes to the LinkedIn account, submitted or not: LinkedIn
+        saves Easy Apply answers and prefills them into the next application,
+        and an uploaded resume becomes the preselected one. A typeahead is
+        answered by naming it with the value to look up: what lands in the
+        field is a suggestion LinkedIn offered for that value, and an answer
+        none of them wears refuses with the suggestions quoted, so the retry is
+        one call away. An uploaded file has to come back named on the form
+        before anything else happens, so a slow upload refuses rather than
+        sending the application with the resume it was meant to replace.
+
+        Args:
+            job_id: LinkedIn job ID (e.g., "4252026496", "3856789012")
+            ctx: FastMCP context for progress reporting
+            answers: Field label to answer. Text for a typed or picked control,
+                the option's label for a radio, a list of labels for a checkbox
+                group, true or false for a lone checkbox, and an absolute path
+                for a resume upload
+            follow_company: Leave the follow-the-company checkbox checked.
+                LinkedIn ships it checked and this unchecks it by default
+            confirm_submit: Send the application. Submitting cannot be undone
+
+        Returns:
+            Dict with url, apply: {type} and submitted. Easy Apply postings add
+            form: {steps, complete} as get_easy_apply_form returns it, with the
+            fields as they were left; follow is the state the checkbox ended in
+            and confirmation is what LinkedIn said about a sent application,
+            its own modal or the posting's applied line. It is absent when
+            neither appeared; submitted is what says the application was sent.
+            section_errors reports a form that could not be answered or a draft
+            that could not be discarded.
+        """
+        job_id = normalize_job_id(job_id)
+        extractor = await get_ready_extractor(ctx, tool_name="submit_easy_apply")
+        logger.info("Answering Easy Apply form: %s (submit=%s)", job_id, confirm_submit)
+
+        await ctx.report_progress(progress=0, total=100, message="Opening job posting")
+
+        result = await extractor.submit_easy_apply(
+            job_id, answers, follow_company, confirm_submit
+        )
+
+        await ctx.report_progress(progress=100, total=100, message="Complete")
+
+        return result
+
+    @mcp.tool(
+        timeout=tool_timeout,
         title="Search Jobs",
         annotations={"readOnlyHint": True, "openWorldHint": True},
         tags={"job", "search"},
@@ -205,6 +283,7 @@ def register_job_tools(
         work_type: str | None = None,
         easy_apply: bool = False,
         sort_by: str | None = None,
+        start: Annotated[int, Field(ge=0)] = 0,
     ) -> dict[str, Any]:
         """
         Search for jobs on LinkedIn.
@@ -221,11 +300,11 @@ def register_job_tools(
         Response: {"url": str, "sections": {name: raw_text}, "job_ids": [...]}.
 
         LinkedIn is moving accounts to a redesigned job search, which keeps
-        only the keywords, date_posted and paging. It drops the filters
-        marked "Classic search only" and reports them in section_errors as
-        filters_dropped. When it drops the location or work type, search again
-        with them in the keywords ("remote python developer in Lyon") and keep
-        doing so; words such as "senior" or "internship" there narrow the
+        only the keywords, date_posted, easy_apply and paging. It drops the
+        filters marked "Classic search only" and reports them in section_errors
+        as filters_dropped. When it drops the location or work type, search
+        again with them in the keywords ("remote python developer in Lyon") and
+        keep doing so; words such as "senior" or "internship" there narrow the
         results too. Quotes do not make a phrase exact on that search.
 
         Args:
@@ -237,8 +316,12 @@ def register_job_tools(
             job_type: Filter by job type, comma-separated (full_time, part_time, contract, temporary, volunteer, internship, other). Classic search only.
             experience_level: Filter by experience level, comma-separated (internship, entry, associate, mid_senior, director, executive). Classic search only.
             work_type: Filter by work type, comma-separated (on_site, remote, hybrid). Classic search only.
-            easy_apply: Only show Easy Apply jobs (default false). Classic search only.
+            easy_apply: Only show Easy Apply jobs (default false).
             sort_by: Sort results (date, relevance). Classic search only.
+            start: Result offset to begin at (default 0). Pass a previous
+                call's pagination.next_offset, with the same search
+                arguments, to continue where it stopped. Results can shift
+                between calls, so a continuation may repeat a job id.
 
         Returns:
             Dict with url, sections (name -> raw text), job_ids (list of
@@ -282,6 +365,7 @@ def register_job_tools(
             work_type=work_type,
             easy_apply=easy_apply,
             sort_by=sort_by,
+            start=start,
             # What is left of the figure FastMCP cancels this call on.
             tool_timeout=max(0.0, tool_timeout - (time.monotonic() - started)),
         )
@@ -333,6 +417,51 @@ def register_job_tools(
         await ctx.report_progress(progress=0, total=100, message="Loading saved jobs")
 
         result = await extractor.get_saved_jobs(max_pages=max_pages, stage=stage)
+
+        await ctx.report_progress(progress=100, total=100, message="Complete")
+
+        return result
+
+    @mcp.tool(
+        timeout=tool_timeout,
+        title="Save Job",
+        annotations={
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": True,
+        },
+        tags={"job"},
+    )
+    @tool_errors
+    async def save_job(
+        job_id: str,
+        ctx: Context,
+    ) -> dict[str, Any]:
+        """
+        Save a job posting to the authenticated user's saved jobs.
+
+        Clicks Save on the job's posting, then reloads the posting to confirm
+        it shows as saved. A job already saved is left alone. Only an open
+        posting not yet applied to has a Save button: an applied or closed
+        posting is an error that says which. get_saved_jobs lists what is
+        saved.
+
+        Args:
+            job_id: LinkedIn job ID (e.g., "4252026496", "3856789012")
+            ctx: FastMCP context for progress reporting
+
+        Returns:
+            Dict with url (the posting), job_id, saved (true) and
+            already_saved, true when the job was saved before the call.
+        """
+        job_id = normalize_job_id(job_id)
+        extractor = await get_ready_extractor(ctx, tool_name="save_job")
+        logger.info("Saving job %s", job_id)
+
+        await ctx.report_progress(progress=0, total=100, message="Opening job posting")
+
+        result = await extractor.save_job(job_id)
 
         await ctx.report_progress(progress=100, total=100, message="Complete")
 

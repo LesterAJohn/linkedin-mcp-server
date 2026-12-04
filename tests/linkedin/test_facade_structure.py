@@ -27,12 +27,16 @@ FACADE_PACKAGE_IMPORTERS = {
     Path("tests/linkedin/test_facade_results.py"),
     Path("tests/linkedin/test_facade_structure.py"),
     Path("tests/test_dependencies.py"),
+    Path("tests/test_tools.py"),
 }
 
 PUBLIC_SIGNATURES = {
     "click_button_by_text": "(self, text: 'str', *, scope: 'str' = 'main', timeout: 'int' = 5000) -> 'bool'",
     "connect_with_person": "(self, username: 'str', *, note: 'str | None' = None) -> 'dict[str, Any]'",
-    "extract_feed": "(self, num_posts: 'int' = 10) -> 'ExtractedSection'",
+    "extract_feed": (
+        "(self, num_posts: 'int' = 10, max_scrolls: 'int | None' = None)"
+        " -> 'ExtractedSection'"
+    ),
     "extract_page": "(self, url: 'str', section_name: 'str', max_scrolls: 'int | None' = None) -> 'ExtractedSection'",
     "get_company_employees": "(self, company_name: 'str', keywords: 'str | None' = None) -> 'dict[str, Any]'",
     "get_conversation": "(self, linkedin_username: 'str | None' = None, thread_id: 'str | None' = None, index: 'int' = 0) -> 'dict[str, Any]'",
@@ -42,6 +46,7 @@ PUBLIC_SIGNATURES = {
     "get_my_profile": "(self, sections: 'set[str] | None' = None, callbacks: 'ProgressCallback | None' = None, max_scrolls: 'int | None' = None) -> 'dict[str, Any]'",
     "get_page_text": "(self) -> 'str'",
     "get_saved_jobs": "(self, max_pages: 'int' = 3, stage: 'JobsTrackerStage' = 'saved') -> 'dict[str, Any]'",
+    "save_job": "(self, job_id: 'str') -> 'dict[str, Any]'",
     "dismiss_job": "(self, job_id: 'str') -> 'dict[str, Any]'",
     "get_sidebar_profiles": "(self, username: 'str') -> 'dict[str, Any]'",
     "read_company": "(self, company_name: 'str', requested: 'set[str]', callbacks: 'ProgressCallback | None' = None) -> 'dict[str, Any]'",
@@ -50,9 +55,10 @@ PUBLIC_SIGNATURES = {
     "search_companies": "(self, keywords: 'str') -> 'dict[str, Any]'",
     "search_conversations": "(self, keywords: 'str', limit: 'int' = 20) -> 'dict[str, Any]'",
     "archive_conversation": "(self, thread_id: 'str') -> 'dict[str, Any]'",
-    "search_jobs": "(self, keywords: 'str', location: 'str | None' = None, max_pages: 'int' = 3, date_posted: 'str | None' = None, job_type: 'str | None' = None, experience_level: 'str | None' = None, work_type: 'str | None' = None, easy_apply: 'bool' = False, sort_by: 'str | None' = None, tool_timeout: 'float' = 180.0) -> 'dict[str, Any]'",
+    "search_jobs": "(self, keywords: 'str', location: 'str | None' = None, max_pages: 'int' = 3, date_posted: 'str | None' = None, job_type: 'str | None' = None, experience_level: 'str | None' = None, work_type: 'str | None' = None, easy_apply: 'bool' = False, sort_by: 'str | None' = None, tool_timeout: 'float' = 180.0, start: 'int' = 0) -> 'dict[str, Any]'",
     "search_people": "(self, keywords: 'str', location: 'str | None' = None, network: 'list[str] | None' = None, current_company: 'str | None' = None, connection_of: 'str | None' = None) -> 'dict[str, Any]'",
-    "search_posts": "(self, keywords: 'str', date_posted: 'str | None' = None, max_pages: 'int' = 3, content_type: 'str | None' = None) -> 'dict[str, Any]'",
+    "submit_easy_apply": "(self, job_id: 'str', answers: 'Mapping[str, EasyApplyAnswer] | None' = None, follow_company: 'bool' = False, confirm_submit: 'bool' = False) -> 'dict[str, Any]'",
+    "search_posts": "(self, keywords: 'str', date_posted: 'str | None' = None, max_pages: 'int' = 3, content_type: 'str | None' = None, sort_by: 'str | None' = None) -> 'dict[str, Any]'",
     "send_message": "(self, linkedin_username: 'str', message: 'str', *, confirm_send: 'bool', profile_urn: 'str | None' = None, attachment_paths: 'list[str] | None' = None) -> 'dict[str, Any]'",
     "reply_to_conversation": "(self, thread_id: 'str', message: 'str', *, confirm_send: 'bool', attachment_paths: 'list[str] | None' = None) -> 'dict[str, Any]'",
 }
@@ -70,6 +76,7 @@ DELEGATES = {
     "get_my_profile": ("_person", "get_my_profile"),
     "get_page_text": ("_content", "get_page_text"),
     "get_saved_jobs": ("_jobs", "get_saved_jobs"),
+    "save_job": ("_jobs", "save_job"),
     "dismiss_job": ("_jobs", "dismiss_job"),
     "get_sidebar_profiles": ("_person", "get_sidebar_profiles"),
     "read_company": ("_company", "read_company"),
@@ -81,6 +88,7 @@ DELEGATES = {
     "search_jobs": ("_jobs", "search_jobs"),
     "search_people": ("_person", "search_people"),
     "search_posts": ("_posts", "search_posts"),
+    "submit_easy_apply": ("_jobs", "submit_easy_apply"),
     "send_message": ("_message_sender", "send_message"),
     "reply_to_conversation": ("_message_sender", "reply_to_conversation"),
 }
@@ -88,7 +96,7 @@ DELEGATES = {
 DELEGATE_CALLS = {
     "click_button_by_text": "self._content.click_button_by_text(text, scope=scope, timeout=timeout)",
     "connect_with_person": "self._connection.connect_with_person(username, note=note)",
-    "extract_feed": "self._feed.extract_feed(num_posts)",
+    "extract_feed": "self._feed.extract_feed(num_posts, max_scrolls)",
     "extract_page": "self._capture.extract_page(url, section_name, max_scrolls)",
     "get_company_employees": "self._company.get_company_employees(company_name, keywords)",
     "get_conversation": "self._conversations.get_conversation(linkedin_username, thread_id, index)",
@@ -98,6 +106,7 @@ DELEGATE_CALLS = {
     "get_my_profile": "self._person.get_my_profile(sections, callbacks, max_scrolls)",
     "get_page_text": "self._content.get_page_text()",
     "get_saved_jobs": "self._jobs.get_saved_jobs(max_pages, stage)",
+    "save_job": "self._jobs.save_job(job_id)",
     "dismiss_job": "self._jobs.dismiss_job(job_id)",
     "get_sidebar_profiles": "self._person.get_sidebar_profiles(username)",
     "read_company": "self._company.read_company(company_name, requested, callbacks)",
@@ -106,9 +115,10 @@ DELEGATE_CALLS = {
     "search_companies": "self._company.search_companies(keywords)",
     "search_conversations": "self._conversations.search_conversations(keywords, limit)",
     "archive_conversation": "self._conversations.archive_conversation(thread_id)",
-    "search_jobs": "self._jobs.search_jobs(keywords, location, max_pages, date_posted, job_type, experience_level, work_type, easy_apply, sort_by, tool_timeout)",
+    "search_jobs": "self._jobs.search_jobs(keywords, location, max_pages, date_posted, job_type, experience_level, work_type, easy_apply, sort_by, tool_timeout, start)",
     "search_people": "self._person.search_people(keywords, location=location, network=network, current_company=current_company, connection_of=connection_of)",
-    "search_posts": "self._posts.search_posts(keywords, date_posted=date_posted, max_pages=max_pages, content_type=content_type)",
+    "search_posts": "self._posts.search_posts(keywords, date_posted=date_posted, max_pages=max_pages, content_type=content_type, sort_by=sort_by)",
+    "submit_easy_apply": "self._jobs.submit_easy_apply(job_id, answers, follow_company, confirm_submit)",
     "send_message": "self._message_sender.send_message(linkedin_username, message, confirm_send=confirm_send, profile_urn=profile_urn, attachment_paths=attachment_paths)",
     "reply_to_conversation": "self._message_sender.reply_to_conversation(thread_id, message, confirm_send=confirm_send, attachment_paths=attachment_paths)",
 }

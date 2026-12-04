@@ -104,21 +104,34 @@ def register_person_tools(
                 Default (None) reads only the main profile page.
             max_scrolls: Maximum pagination attempts per section to load more content.
                 On detail sections (experience, certifications, skills, etc.) this
-                is the max number of "Show more" button clicks. On activity/posts
+                is the max number of "Show more" button clicks. On skills it also
+                caps the mouse-wheel rounds that load the list. On activity/posts
                 it is the max scroll-to-bottom iterations. Applies to all sections
-                in this call. Default (None) uses 5 for detail sections and 10 for
-                posts. Increase when a profile has many items in a section
-                (e.g., 30+ certifications, max_scrolls=20). To avoid slowing down
-                other sections, request heavy sections in a separate call.
+                in this call. Default (None) uses 5 for detail sections, 20 wheel
+                rounds for skills and 10 for posts. Increase when a profile has
+                many items in a section (e.g., 30+ certifications,
+                max_scrolls=20). To avoid slowing down other sections, request
+                heavy sections in a separate call.
 
         Returns:
             Dict with url, sections (name -> raw text), and optional references and section_errors.
             Sections may be absent if extraction yielded no content for that page.
+            section_errors.skills.error_type "list_incomplete" means the skills
+            list did not show its end, because max_scrolls ran out or LinkedIn
+            throttled a request. The text is kept but may be incomplete.
+            section_errors.main_profile.error_type "page_incomplete" means the
+            main page was still loading its cards when the read stopped. The
+            text is kept but may be incomplete; calling again may return more.
             contact_info is read only from an accepted contact-overlay root. If no such root
             is found, the section is omitted and section_errors explains the failure;
             underlying profile text and links are never substituted. Existing suspected
             rate-limit retry and stop behavior is retained.
             Includes unknown_sections when unrecognised names are passed.
+            When the posts section is included, references["posts"] may carry
+            kind "feed_post" permalinks read from the page's payload responses
+            (/feed/update/<urn>/ or /posts/<slug>, both valid permalinks). They
+            are not aligned to post order and may include posts quoted or
+            reshared on the page.
             The LLM should parse the raw text in each section.
         """
         linkedin_username = normalize_person_identifier(linkedin_username)
@@ -450,11 +463,22 @@ def register_person_tools(
             Dict with url, sections (name -> raw text), and optional references and section_errors.
             The url field reflects the resolved profile URL, revealing the real username.
             Sections may be absent if extraction yielded no content for that page.
+            section_errors.skills.error_type "list_incomplete" means the skills
+            list did not show its end, because max_scrolls ran out or LinkedIn
+            throttled a request. The text is kept but may be incomplete.
+            section_errors.main_profile.error_type "page_incomplete" means the
+            main page was still loading its cards when the read stopped. The
+            text is kept but may be incomplete; calling again may return more.
             contact_info is read only from an accepted contact-overlay root. If no such root
             is found, the section is omitted and section_errors explains the failure;
             underlying profile text and links are never substituted. Existing suspected
             rate-limit retry and stop behavior is retained.
             Includes unknown_sections when unrecognised names are passed.
+            When the posts section is included, references["posts"] may carry
+            kind "feed_post" permalinks read from the page's payload responses
+            (/feed/update/<urn>/ or /posts/<slug>, both valid permalinks). They
+            are not aligned to post order and may include posts quoted or
+            reshared on the page.
         """
         extractor = await get_ready_extractor(ctx, tool_name="get_my_profile")
         requested, unknown = parse_person_sections(sections)

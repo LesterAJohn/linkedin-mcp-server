@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -27,6 +28,7 @@ from linkedin_mcp_server.linkedin.job_pages import (
     JobPageReader,
 )
 from linkedin_mcp_server.linkedin.job_policy import (
+    EasyApplyAnswer,
     JOB_SEARCH_PATHS,
     RESULTS_PER_LINKEDIN_PAGE,
     SAVED_JOBS_PAGE_SIZE,
@@ -55,12 +57,35 @@ from linkedin_mcp_server.linkedin.session import NAV_DELAY
 from linkedin_mcp_server.linkedin.text import (
     JOB_APPLY_EN_US,
     JOB_POSTING_EN_US,
+    JOB_SAVE_EN_US,
     JOB_SEARCH_EN_US,
     JobApplyTextTable,
+    JobSaveTextTable,
     JobSearchTextTable,
 )
 
 logger = logging.getLogger(__name__)
+
+# Why a posting could not be saved, for each state that shows no lone Save
+# control. Applied and closed postings show none at all.
+_SAVE_REFUSALS: dict[str, str] = {
+    "applied": (
+        "Job {job_id} has been applied to, and an applied posting has no Save "
+        "control. The job tracker lists it under applied jobs."
+    ),
+    "closed": (
+        "Job {job_id} no longer accepts applications, and a closed posting has "
+        "no Save control."
+    ),
+    "ambiguous": (
+        "Job {job_id}'s posting shows more than one Save control, so none was clicked."
+    ),
+    "absent": "Job {job_id}'s posting shows no Save control.",
+    "unreadable_language": (
+        "Job {job_id}'s posting is not in English, the only language whose "
+        "Save labels are known, so nothing was clicked."
+    ),
+}
 
 
 def _on_tracker_tab(url: str, stage: JobsTrackerStage) -> bool:
@@ -96,12 +121,14 @@ class JobReader:
         pages: JobPageReader,
         search_text: JobSearchTextTable = JOB_SEARCH_EN_US,
         apply_text: JobApplyTextTable = JOB_APPLY_EN_US,
+        save_text: JobSaveTextTable = JOB_SAVE_EN_US,
     ):
         self._navigator = navigator
         self._capture = capture
         self._pages = pages
         self._search_text = search_text
         self._apply_text = apply_text
+        self._save_text = save_text
 
     async def read_job(self, job_id: str) -> dict[str, Any]:
         """Read a single job posting.
@@ -228,6 +255,80 @@ class JobReader:
             result["section_errors"] = {"form": easy_apply_draft_section_error()}
         return result
 
+    async def submit_easy_apply(
+        self,
+        job_id: str,
+        answers: Mapping[str, EasyApplyAnswer] | None = None,
+        follow_company: bool = False,
+        confirm_submit: bool = False,
+    ) -> dict[str, Any]:
+        """Answer a posting's Easy Apply form, and send it when asked to.
+
+        Returns:
+            {url, apply: {type}, submitted, form?: {steps, complete}, follow?,
+            confirmation?}, with form present for Easy Apply postings only and
+            shaped as get_easy_apply_form's. follow is the state the
+            follow-the-company checkbox ended in, and confirmation is what
+            LinkedIn said about a submitted application, its own modal or the
+            posting's applied line; it is absent when neither spoke, which says
+            nothing about whether the application was sent. An answer the form
+            refuses raises; a form that could not be walked at all is a section
+            error, as is a draft left undiscarded.
+        """
+        job_id = normalize_job_id(job_id)
+        url = job_view_url(job_id, "/")
+        try:
+            read = await self._pages.submit_easy_apply(
+                url,
+                job_id,
+                self._apply_text,
+                answers or {},
+                confirm_submit=confirm_submit,
+                follow_company=follow_company,
+            )
+        except LinkedInOperationError:
+            raise
+        except EasyApplyDraftLeftError as e:
+            logger.warning(
+                "Failed to answer the Easy Apply form of %s: %s", url, e.__cause__
+            )
+            return {
+                "url": url,
+                "submitted": False,
+                "section_errors": {"form": easy_apply_draft_section_error()},
+            }
+        except Exception as e:
+            logger.warning("Failed to answer the Easy Apply form of %s: %s", url, e)
+            return {
+                "url": url,
+                "submitted": False,
+                "section_errors": {
+                    "form": build_issue_diagnostics(
+                        e,
+                        context="submit_easy_apply",
+                        target_url=url,
+                        section_name="form",
+                    )
+                },
+            }
+
+        result: dict[str, Any] = {
+            "url": url,
+            "apply": {"type": read.type},
+            "submitted": read.submitted,
+        }
+        if read.type == "easy_apply":
+            result["form"] = {"steps": list(read.steps), "complete": read.complete}
+        if read.follow is not None:
+            result["follow"] = read.follow
+        # Empty is not an account of anything, and a key carrying it reads as
+        # one. Absent says the same thing without the invitation to read it.
+        if read.confirmation:
+            result["confirmation"] = read.confirmation
+        if not read.discarded:
+            result["section_errors"] = {"form": easy_apply_draft_section_error()}
+        return result
+
     async def search_jobs(
         self,
         keywords: str,
@@ -240,6 +341,7 @@ class JobReader:
         easy_apply: bool = False,
         sort_by: str | None = None,
         tool_timeout: float = DEFAULT_TOOL_TIMEOUT_SECONDS,
+        start: int = 0,
     ) -> dict[str, Any]:
         """Search for jobs with pagination and job ID extraction.
 
@@ -257,6 +359,9 @@ class JobReader:
             work_type: Filter by work type (on_site, remote, hybrid)
             easy_apply: Only show Easy Apply jobs
             sort_by: Sort results (date, relevance)
+            tool_timeout: Seconds the caller allows the whole search
+            start: Result offset of the first page, usually a previous
+                call's ``pagination.next_offset``
 
         Returns:
             {url, sections: {search_results: text}, job_ids: [str],
@@ -310,7 +415,7 @@ class JobReader:
         scroll_budget_left = SCROLL_BUDGET_TOTAL
         # The offset follows what the pages actually rendered. LinkedIn's own
         # stride would skip every result it renders beyond it.
-        offset = 0
+        offset = start
 
         # The next navigation is costed from the slowest one so far rather than
         # a constant: the real figure is 6.5s and the `goto` timeout alone is
@@ -527,7 +632,11 @@ class JobReader:
                         "Search page %d shows recommendations, not results",
                         page_num + 1,
                     )
-                    if not all_job_ids:
+                    # Only a search read from its first result can have
+                    # matched nothing. A resumed one reaching this page has
+                    # run past the end of a list an earlier call read from,
+                    # so it is complete like the case after real results.
+                    if not all_job_ids and start == 0:
                         section_errors["search_results"] = (
                             no_matching_jobs_section_error(keywords)
                         )
@@ -615,7 +724,9 @@ class JobReader:
             stop_reason = "max_pages"
 
         result: dict[str, Any] = {
-            "url": base_url,
+            # The first page this call asked for, so a resumed search names
+            # the offset it read from rather than the search's first page.
+            "url": base_url if start == 0 else f"{base_url}&start={start}",
             "sections": {"search_results": "\n---\n".join(page_texts)}
             if page_texts
             else {},
@@ -868,6 +979,41 @@ class JobReader:
         if section_errors:
             result["section_errors"] = section_errors
         return result
+
+    async def save_job(self, job_id: str) -> dict[str, Any]:
+        """Save a job posting to the account's saved jobs.
+
+        Clicks the posting's Save control, which turns to Saved. That is not
+        yet a change LinkedIn kept, so the posting is loaded again and has to
+        show Saved too. A posting that already shows Saved is left alone.
+
+        Only an open posting the account has not applied to shows the control.
+        An applied or closed one raises, naming which, rather than answering
+        either way: whether such a job is saved shows only in the job tracker.
+
+        Returns:
+            {url, job_id, saved: True, already_saved}
+        """
+        job_id = normalize_job_id(job_id)
+        url = job_view_url(job_id, "/")
+        state = await self._pages.read_save_control(job_id, self._save_text)
+        if state == "unsaved":
+            if not await self._pages.click_save_control(self._save_text):
+                raise LinkedInOperationError(
+                    f"The Save control of job {job_id} was clicked, but it did "
+                    "not turn to Saved."
+                )
+            await asyncio.sleep(NAV_DELAY)
+            state = await self._pages.read_save_control(job_id, self._save_text)
+            if state != "saved":
+                raise LinkedInOperationError(
+                    f"The Save control of job {job_id} turned to Saved, but "
+                    "the posting did not show it as saved after a reload."
+                )
+            return {"url": url, "job_id": job_id, "saved": True, "already_saved": False}
+        if state == "saved":
+            return {"url": url, "job_id": job_id, "saved": True, "already_saved": True}
+        raise LinkedInOperationError(_SAVE_REFUSALS[state].format(job_id=job_id))
 
     async def dismiss_job(self, job_id: str) -> dict[str, Any]:
         """Dismiss a job from job search, so later searches no longer show it.

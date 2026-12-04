@@ -8,9 +8,12 @@ import argparse
 import logging
 import math
 import os
+import stat
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal, Never, NoReturn
 from urllib.parse import unquote, urlsplit
 
@@ -149,6 +152,8 @@ class EnvironmentKeys:
     INSTALLER_TEMP_DIR = "INSTALLER_TEMP_DIR"
     LINKEDIN_TRACE_MODE = "LINKEDIN_TRACE_MODE"
     LINKEDIN_MCP_CHECK_FOR_UPDATES = "LINKEDIN_MCP_CHECK_FOR_UPDATES"
+    LINKEDIN_MCP_HTTP_TOKEN = "LINKEDIN_MCP_HTTP_TOKEN"
+    LINKEDIN_MCP_ALLOW_UNAUTHENTICATED_HTTP = "LINKEDIN_MCP_ALLOW_UNAUTHENTICATED_HTTP"
 
 
 # What ``manifest.json`` fills from ``user_config``, and the exact string each
@@ -241,39 +246,45 @@ def _optional_text(raw: str) -> str | None:
     return raw.strip() or None
 
 
-def _flag(raw: str) -> bool:
-    """An on/off value.
+@dataclass(frozen=True)
+class Choice[T]:
+    """A value from a fixed set, the same through every way it can be given.
 
-    Refused rather than ignored, as LOG_LEVEL and TRANSPORT are: a value outside
-    TRUTHY_VALUES and FALSY_VALUES is a typo, and ignoring it kept the default
-    while reading as though the setting had applied.
+    *spellings* maps each accepted spelling, lowercase, to the value it stands
+    for. Case and surrounding whitespace never matter. Anything else is refused
+    with *refusal* rather than ignored: a typo that kept the default read as
+    though the setting had applied.
     """
-    value = _normalize_env(raw)
-    if value in TRUTHY_VALUES:
-        return True
-    if value in FALSY_VALUES:
-        return False
-    raise SettingError(f"Must be one of {', '.join(TRUTHY_VALUES + FALSY_VALUES)}.")
+
+    spellings: Mapping[str, T]
+    refusal: str
+
+    def __call__(self, raw: str) -> T:
+        try:
+            return self.spellings[_normalize_env(raw)]
+        except KeyError:
+            raise SettingError(self.refusal)
+
+    @property
+    def values(self) -> tuple[T, ...]:
+        return tuple(dict.fromkeys(self.spellings.values()))
 
 
-def _log_level(raw: str) -> str:
-    """A log level in any case.
-
-    Refused rather than ignored, as TRANSPORT is: a value outside this set is a
-    typo, and ignoring it let the server report the default level while reading
-    as though the setting had applied.
-    """
-    value = raw.strip().upper()
-    if value not in LOG_LEVELS:
-        raise SettingError("Must be one of 'DEBUG', 'INFO', 'WARNING' or 'ERROR'.")
-    return value
-
-
-def _transport(raw: str) -> str:
-    value = _normalize_env(raw)
-    if value not in TRANSPORTS:
-        raise SettingError("Must be 'stdio' or 'streamable-http'.")
-    return value
+_flag = Choice(
+    {
+        **{value: True for value in TRUTHY_VALUES},
+        **{value: False for value in FALSY_VALUES},
+    },
+    f"Must be one of {', '.join(TRUTHY_VALUES + FALSY_VALUES)}.",
+)
+_log_level = Choice(
+    {level.lower(): level for level in LOG_LEVELS},
+    "Must be one of 'DEBUG', 'INFO', 'WARNING' or 'ERROR'.",
+)
+_transport = Choice(
+    {transport: transport for transport in TRANSPORTS},
+    "Must be 'stdio' or 'streamable-http'.",
+)
 
 
 TraceMode = Literal["off", "on_error", "always"]
@@ -290,16 +301,7 @@ TRACE_MODES: dict[str, TraceMode] = {
 }
 
 
-def _trace_mode(raw: str) -> TraceMode:
-    """A trace retention mode.
-
-    Refused rather than ignored, as the on/off settings are: an unknown value
-    fell back to ``on_error`` while reading as though it had applied.
-    """
-    try:
-        return TRACE_MODES[_normalize_env(raw)]
-    except KeyError:
-        raise SettingError("Must be 'on_error', 'always' or 'off'.")
+_trace_mode = Choice(TRACE_MODES, "Must be 'on_error', 'always' or 'off'.")
 
 
 def _integer(raw: str) -> int:
@@ -339,6 +341,52 @@ def _viewport(raw: str) -> tuple[int, int]:
 def _browser_to_import(raw: str) -> str:
     """A browser key, where a blank value means "auto"."""
     return _normalize_env(raw) or "auto"
+
+
+def _http_token_file(raw: str) -> str:
+    """The HTTP client token, read from the file the path *raw* names.
+
+    A file rather than a value, so the token stays out of the process list. One
+    trailing line break, as ``echo`` or an editor leaves it, is not part of the
+    token. The token itself is judged in ``AppConfig.validate()``, once the
+    variable and this file have settled which one applies.
+
+    Opened first and judged on the open descriptor, so the file checked is the
+    file read. Non-blocking, so a FIFO is refused rather than waited on. Only a
+    regular file is read, or a link to one. On POSIX its mode bits must grant no
+    group or other access, as an SSH key's do: anyone else who can read it can
+    use the session. Only the mode bits are judged. ACLs are not read, so an ACL
+    entry on macOS can still grant access, and removing it is the operator's
+    job. Windows has no mode bits to judge, so the check is skipped there.
+    """
+    path = Path(raw).expanduser()
+    descriptor = -1
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        status = os.fstat(descriptor)
+        if not stat.S_ISREG(status.st_mode):
+            raise SettingError("It is not a regular file.")
+        # Mode bits only; an ACL entry is not seen (docstring).
+        if os.name == "posix" and stat.S_IMODE(status.st_mode) & 0o077:
+            raise SettingError(
+                "Its permission bits let other accounts on this machine access "
+                "it. Make it private to you: chmod 600"
+            )
+        # Wrapped only once judged: fdopen itself refuses a directory, with an
+        # error that would not say what is wrong.
+        with os.fdopen(descriptor, "rb") as file:
+            descriptor = -1
+            content = file.read().decode("utf-8", errors="replace")
+    # Every step, not only the open: Option.given() turns a SettingError into
+    # a refusal that names the option, and anything else into a traceback.
+    except OSError as error:
+        raise SettingError(f"It cannot be read: {error.strerror or error}.")
+    finally:
+        if descriptor != -1:
+            # A failed close must not replace the refusal already on its way.
+            with suppress(OSError):
+                os.close(descriptor)
+    return content.removesuffix("\n").removesuffix("\r")
 
 
 def _user_agent(raw: str) -> NoReturn:
@@ -414,23 +462,35 @@ class Option[T]:
     parse: Callable[[str], T]
     phase: Literal["argparse", "load"] = "argparse"
     cli_empty: Literal["ignore", "auto", "parse"]
-    choices: tuple[str, ...] | None = None
     const: str | None = None
     metavar: str | None = None
     help: str
 
     def add_to(self, parser: argparse.ArgumentParser) -> None:
+        choice = self.parse if isinstance(self.parse, Choice) else None
+        if self.phase == "load":
+            convert: Callable[[str], object] = str
+        elif choice is not None:
+            convert = self._choose
+        else:
+            convert = self.parse
         parser.add_argument(
             self.flag,
             dest=_dest(self.flag),
-            type=self.parse if self.phase == "argparse" else str,
-            choices=self.choices,
+            type=convert,
+            choices=None if choice is None else choice.values,
             nargs=None if self.const is None else "?",
             const=self.const,
             default=None,
             metavar=self.metavar,
             help=self.help,
         )
+
+    def _choose(self, raw: str) -> T:
+        try:
+            return self.parse(raw)
+        except SettingError as error:
+            raise argparse.ArgumentTypeError(f"invalid choice: {raw!r}. {error}")
 
     def given(self, args: argparse.Namespace) -> T | None:
         raw = getattr(args, _dest(self.flag))
@@ -526,9 +586,8 @@ SETTINGS: tuple[Setting, ...] = (
         env=Env(EnvironmentKeys.LOG_LEVEL, _log_level),
         cli=Option(
             flag="--log-level",
-            parse=str,
+            parse=_log_level,
             cli_empty="parse",
-            choices=LOG_LEVELS,
             help="Set logging level (default: WARNING)",
         ),
         apply=_server("log_level"),
@@ -537,9 +596,8 @@ SETTINGS: tuple[Setting, ...] = (
         env=Env(EnvironmentKeys.TRANSPORT, _transport),
         cli=Option(
             flag="--transport",
-            parse=str,
+            parse=_transport,
             cli_empty="parse",
-            choices=TRANSPORTS,
             help="Specify the transport mode (stdio or streamable-http)",
         ),
         apply=_set_transport,
@@ -574,6 +632,41 @@ SETTINGS: tuple[Setting, ...] = (
             help="HTTP server path (default: /mcp)",
         ),
         apply=_server("path"),
+    ),
+    Setting(
+        # Judged in AppConfig.validate(), after the file has had its chance
+        # to replace the variable, and only for HTTP, which is what uses it.
+        # Kept out of the config's repr. Only the file is an option, so the
+        # token stays out of the process list. The file wins over the
+        # variable, as every option does.
+        env=Env(EnvironmentKeys.LINKEDIN_MCP_HTTP_TOKEN, _text),
+        cli=Option(
+            flag="--http-token-file",
+            parse=_http_token_file,
+            phase="load",
+            cli_empty="ignore",
+            metavar="PATH",
+            help=(
+                "Require 'Authorization: Bearer <token>' from HTTP clients, with "
+                "the token read from this file (one trailing newline is ignored; "
+                "at least 32 characters). A file whose permission bits grant group "
+                "or other access is refused (chmod 600). ACLs are not read, so on "
+                "macOS also run chmod -N on it; Windows does not check. "
+                "Overrides LINKEDIN_MCP_HTTP_TOKEN. Needed for a --host other "
+                "than loopback"
+            ),
+        ),
+        apply=_server("http_token"),
+    ),
+    Setting(
+        # Environment only: serving beyond loopback without a token is a
+        # deliberate, unsafe choice, checked in AppConfig.validate().
+        env=Env(
+            EnvironmentKeys.LINKEDIN_MCP_ALLOW_UNAUTHENTICATED_HTTP,
+            _flag,
+            blank="unset",
+        ),
+        apply=_server("allow_unauthenticated_http"),
     ),
     Setting(
         env=Env(EnvironmentKeys.SLOW_MO, _integer),

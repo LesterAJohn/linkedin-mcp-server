@@ -159,7 +159,7 @@ async def test_tool_schema_trace_keeps_people_boundary_coercion_and_inventory():
         "tool_schemas"
     ]
 
-    assert len(schemas) == 26
+    assert len(schemas) == 28
     assert "reply_message" in schemas
     assert "attachment_paths" in schemas["reply_message"]["input"]["properties"]
     network = schemas["search_people"]["input"]["properties"]["network"]
