@@ -227,8 +227,9 @@ jobs:
     name: Linux tests
     runs-on: ubuntu-latest
     # Upstream's suite plus the FortisAI messaging and facade coverage exceeded
-    # the former 35-minute cap before pytest could publish its result.
-    timeout-minutes: 50
+    # both the former 35-minute cap and a measured 50-minute run before pytest
+    # could publish its result. Allow enough headroom for slower hosted runners.
+    timeout-minutes: 75
     # The camelCase read shims off, for the reason given at `windows-daemon`.
     env:
       FASTMCP_MCP_CAMELCASE_COMPAT: "false"
