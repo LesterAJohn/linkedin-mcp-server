@@ -33,7 +33,7 @@ jobs:
         run: python3 scripts/prepare_release.py --check
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -54,7 +54,7 @@ jobs:
       contents: read
     steps:
       - name: Review dependency changes
-        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
           fail-on-scopes: runtime, development, unknown
@@ -146,7 +146,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           python-version: ${{ matrix.python-version }}
@@ -226,14 +226,16 @@ jobs:
   linux:
     name: Linux tests
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    # Allow headroom for the full upstream and FortisAI suite on hosted runners.
+    # Individual hangs emit worker stacks after two minutes below.
+    timeout-minutes: 50
     # The camelCase read shims off, for the reason given at `windows-daemon`.
     env:
       FASTMCP_MCP_CAMELCASE_COMPAT: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -291,7 +293,14 @@ jobs:
       - name: Run tests
         env:
           DISPLAY: ":99"
-        run: uv run pytest --cov --cov-report=term-missing -n auto --dist loadgroup -v -s
+        # Keep the guardian probe out of the long-lived xdist workers. On Linux,
+        # its final pure unit test can inherit a worker whose process fixtures
+        # no longer settle, although the module passes in a fresh process.
+        run: |
+          uv run pytest --cov --cov-report= -n auto --dist loadgroup \
+            -o faulthandler_timeout=120 --ignore=tests/test_windows_guardian_probe.py -v
+          uv run pytest --cov --cov-append --cov-report=term-missing \
+            -o faulthandler_timeout=120 tests/test_windows_guardian_probe.py -v
 
       # Identity tests write first-navigation diagnostics here on GitHub
       # Actions. Always, so a red run keeps them.
@@ -347,7 +356,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 

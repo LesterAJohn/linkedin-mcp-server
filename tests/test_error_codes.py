@@ -10,6 +10,7 @@ from linkedin_mcp_server.core.exceptions import (
     AccountRestrictedError,
     AuthenticationError,
     ElementNotFoundError,
+    InvalidAnswerError,
     InvalidReferenceError,
     LinkedInOperationError,
     NetworkError,
@@ -80,6 +81,7 @@ _BRANCHES = [
     (NetworkError("x"), C.NETWORK),
     (PageReadError("x"), C.PAGE_UNREADABLE),
     (InvalidReferenceError("x"), C.INVALID_ARGUMENT),
+    (InvalidAnswerError("x"), C.INVALID_ARGUMENT),
     (LinkedInOperationError("x"), C.INTERNAL),
     (LinkedInMCPError("x"), C.INTERNAL),
 ]
@@ -160,6 +162,7 @@ def server(monkeypatch):
         "start_background_browser_setup_if_needed",
         "watch_for_handoff_requests",
         "stop_background_browser_setup",
+        "stop_login",
         "close_browser",
     ):
         monkeypatch.setattr(server_module, name, AsyncMock())

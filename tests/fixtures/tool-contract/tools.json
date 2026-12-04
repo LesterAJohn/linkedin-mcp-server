@@ -380,6 +380,20 @@
           "minimum": 1,
           "type": "integer",
           "description": "Number of posts to fetch (1-50, default 10).\n       Posts are loaded in batches of ~5 as the page scrolls,\n       so the actual count may slightly exceed the target."
+        },
+        "max_scrolls": {
+          "anyOf": [
+            {
+              "maximum": 12,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Maximum feed scrolls before returning what has loaded\n(1-12). Default (None) uses 12. Each scroll can wait up to\n~12 s for a new batch, so a lower value returns sooner with\nfewer posts."
         }
       },
       "type": "object",
@@ -586,7 +600,7 @@
             }
           ],
           "default": null,
-          "description": "Maximum pagination attempts per section to load more content.\nOn detail sections (experience, certifications, skills, etc.) this\nis the max number of \"Show more\" button clicks. On activity/posts\nit is the max scroll-to-bottom iterations. Applies to all sections\nin this call. Default (None) uses 5 for detail sections and 10 for\nposts. Increase when a profile has many items in a section\n(e.g., 30+ certifications, max_scrolls=20). To avoid slowing down\nother sections, request heavy sections in a separate call."
+          "description": "Maximum pagination attempts per section to load more content.\nOn detail sections (experience, certifications, skills, etc.) this\nis the max number of \"Show more\" button clicks. On skills it also\ncaps the mouse-wheel rounds that load the list. On activity/posts\nit is the max scroll-to-bottom iterations. Applies to all sections\nin this call. Default (None) uses 5 for detail sections, 20 wheel\nrounds for skills and 10 for posts. Increase when a profile has\nmany items in a section (e.g., 30+ certifications,\nmax_scrolls=20). To avoid slowing down other sections, request\nheavy sections in a separate call."
         }
       },
       "required": [
@@ -828,6 +842,41 @@
     }
   },
   {
+    "name": "save_job",
+    "title": "Save Job",
+    "description": "Save a job posting to the authenticated user's saved jobs.\n\nClicks Save on the job's posting, then reloads the posting to confirm\nit shows as saved. A job already saved is left alone. Only an open\nposting not yet applied to has a Save button: an applied or closed\nposting is an error that says which. get_saved_jobs lists what is\nsaved.",
+    "inputSchema": {
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")"
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "type": "object",
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": [
+          "job"
+        ]
+      }
+    }
+  },
+  {
     "name": "search_companies",
     "title": "Search Companies",
     "description": "Search for companies on LinkedIn.\n\nUse to discover company pages or resolve a display name to its LinkedIn\nURL slug. Do not use when the slug is already known and profile content\nis required (use get_company_profile). Read-only: submits a LinkedIn\nsearch without intentionally changing account data.\n\nRequires network access, Patchright Chromium, an authenticated LinkedIn\nbrowser profile, and an active profile/runtime selection. This tool has\nno explicit environment selector. Response shape: {\"url\": str,\n\"sections\": {\"search_results\": raw_text}, \"references\": [...]}.\nCommon failures include empty/overbroad queries, expired login, rate\nlimiting, browser failure, or timeout. Follow with get_company_profile\nor get_company_employees using the selected slug. Example input:\n{\"keywords\": \"electric vehicles\"}.",
@@ -869,7 +918,7 @@
       "properties": {
         "keywords": {
           "type": "string",
-          "description": "Search keywords to filter conversations"
+          "description": "Search keywords to filter conversations. Blank keywords\nare refused."
         },
         "limit": {
           "default": 20,
@@ -905,7 +954,7 @@
   {
     "name": "search_jobs",
     "title": "Search Jobs",
-    "description": "Search for jobs on LinkedIn.\n\nReturns job_ids that can be passed to get_job_details for full info.\n\nUse for job discovery with LinkedIn's supported filters. Do not use when\na job ID is already known (use get_job_details). Requires network access,\nPatchright Chromium, and an authenticated LinkedIn browser profile. The\nactive profile is selected by the server; this tool has no environment\nselector. Common failures include unsupported filters, invalid paging,\nexpired login, rate limiting, browser failure, or timeout. Example input:\n{\"keywords\": \"data scientist\", \"location\": \"Remote\", \"max_pages\": 2}.\nResponse: {\"url\": str, \"sections\": {name: raw_text}, \"job_ids\": [...]}.\n\nLinkedIn is moving accounts to a redesigned job search, which keeps\nonly the keywords, date_posted and paging. It drops the filters\nmarked \"Classic search only\" and reports them in section_errors as\nfilters_dropped. When it drops the location or work type, search again\nwith them in the keywords (\"remote python developer in Lyon\") and keep\ndoing so; words such as \"senior\" or \"internship\" there narrow the\nresults too. Quotes do not make a phrase exact on that search.",
+    "description": "Search for jobs on LinkedIn.\n\nReturns job_ids that can be passed to get_job_details for full info.\n\nUse for job discovery with LinkedIn's supported filters. Do not use when\na job ID is already known (use get_job_details). Requires network access,\nPatchright Chromium, and an authenticated LinkedIn browser profile. The\nactive profile is selected by the server; this tool has no environment\nselector. Common failures include unsupported filters, invalid paging,\nexpired login, rate limiting, browser failure, or timeout. Example input:\n{\"keywords\": \"data scientist\", \"location\": \"Remote\", \"max_pages\": 2}.\nResponse: {\"url\": str, \"sections\": {name: raw_text}, \"job_ids\": [...]}.\n\nLinkedIn is moving accounts to a redesigned job search, which keeps\nonly the keywords, date_posted, easy_apply and paging. It drops the\nfilters marked \"Classic search only\" and reports them in section_errors\nas filters_dropped. When it drops the location or work type, search\nagain with them in the keywords (\"remote python developer in Lyon\") and\nkeep doing so; words such as \"senior\" or \"internship\" there narrow the\nresults too. Quotes do not make a phrase exact on that search.",
     "inputSchema": {
       "properties": {
         "keywords": {
@@ -982,7 +1031,7 @@
         "easy_apply": {
           "default": false,
           "type": "boolean",
-          "description": "Only show Easy Apply jobs (default false). Classic search only."
+          "description": "Only show Easy Apply jobs (default false)."
         },
         "sort_by": {
           "anyOf": [
@@ -995,6 +1044,12 @@
           ],
           "default": null,
           "description": "Sort results (date, relevance). Classic search only."
+        },
+        "start": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Result offset to begin at (default 0). Pass a previous\ncall's pagination.next_offset, with the same search\narguments, to continue where it stopped. Results can shift\nbetween calls, so a continuation may repeat a job id."
         }
       },
       "required": [
@@ -1145,6 +1200,18 @@
           ],
           "default": null,
           "description": "Optional \"Content type\" filter. One of\n\"documents\" (PDFs and slide decks people upload), \"images\",\n\"videos\", \"live_videos\", \"job_posts\". Omit for all posts."
+        },
+        "sort_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional ``date`` for Latest,\n``relevance`` for Top match. Omit or leave blank to keep\nLinkedIn's default ordering."
         }
       },
       "required": [
@@ -1237,6 +1304,79 @@
         "tags": [
           "actions",
           "messaging"
+        ]
+      }
+    }
+  },
+  {
+    "name": "submit_easy_apply",
+    "title": "Submit Easy Apply",
+    "description": "Answer a job posting's Easy Apply form, and send it when asked to.\n\nRead the form with get_easy_apply_form first: answers are keyed by the\nexact field labels it returned. Nothing is inferred or defaulted. A\nfield no answer names keeps whatever LinkedIn prefilled, and an answer\nno field wears, an option that does not exist or a required field left\nempty stops the run before anything is sent.\n\nconfirm_submit is the only thing that clicks Submit, and it does so\nonly once every step was reached with its required fields answered.\nWithout it the form is filled, read back and the draft discarded, which\nrehearses the application without sending it.\n\nEvery run writes to the LinkedIn account, submitted or not: LinkedIn\nsaves Easy Apply answers and prefills them into the next application,\nand an uploaded resume becomes the preselected one. A typeahead is\nanswered by naming it with the value to look up: what lands in the\nfield is a suggestion LinkedIn offered for that value, and an answer\nnone of them wears refuses with the suggestions quoted, so the retry is\none call away. An uploaded file has to come back named on the form\nbefore anything else happens, so a slow upload refuses rather than\nsending the application with the resume it was meant to replace.",
+    "inputSchema": {
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "description": "LinkedIn job ID (e.g., \"4252026496\", \"3856789012\")"
+        },
+        "answers": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                ]
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Field label to answer. Text for a typed or picked control,\nthe option's label for a radio, a list of labels for a checkbox\ngroup, true or false for a lone checkbox, and an absolute path\nfor a resume upload"
+        },
+        "follow_company": {
+          "default": false,
+          "type": "boolean",
+          "description": "Leave the follow-the-company checkbox checked.\nLinkedIn ships it checked and this unchecks it by default"
+        },
+        "confirm_submit": {
+          "default": false,
+          "type": "boolean",
+          "description": "Send the application. Submitting cannot be undone"
+        }
+      },
+      "required": [
+        "job_id"
+      ],
+      "type": "object",
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "_meta": {
+      "fastmcp": {
+        "tags": [
+          "job"
         ]
       }
     }

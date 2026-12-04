@@ -20,6 +20,7 @@ from linkedin_mcp_server.daemon.liveness import (
 )
 from linkedin_mcp_server.error_handler import CodedToolError, ErrorCode
 from linkedin_mcp_server.exceptions import BrowserBusyError
+from linkedin_mcp_server.login_view import LOGIN_VIEW_TOOLS
 from linkedin_mcp_server.profile_lease import get_profile_lease
 from linkedin_mcp_server.remote_tools import is_remote
 from linkedin_mcp_server.server_role import ServerRole, process_role, stand_down_reason
@@ -94,7 +95,15 @@ class SequentialToolExecutionMiddleware(Middleware):
         call_next: CallNext[mt.CallToolRequestParams, ToolResult],
     ) -> ToolResult:
         tool_name = context.message.name
-        if tool_name in _BROWSERLESS_TOOLS or is_remote(tool_name):
+        # The sign-in view's tools reach only the browser a running login
+        # published (`login_view.published`), never the runtime browser, and
+        # that login holds the profile for its whole run. Serialized, every
+        # frame poll would queue behind a tool call and count as activity.
+        if (
+            tool_name in _BROWSERLESS_TOOLS
+            or tool_name in LOGIN_VIEW_TOOLS
+            or is_remote(tool_name)
+        ):
             return await call_next(context)
         wait_started = time.perf_counter()
         logger.debug("Waiting for browser lock for tool '%s'", tool_name)
@@ -147,6 +156,7 @@ class SequentialToolExecutionMiddleware(Middleware):
             note_activity,
             note_call_started,
             release_profile_if_idle_or_requested,
+            renew_tab_after_call,
         )
 
         lease = get_profile_lease()
@@ -203,6 +213,11 @@ class SequentialToolExecutionMiddleware(Middleware):
             with browser_call_record():
                 return await call_next(context)
         finally:
+            # Still in flight and still holding the lock and the lease: no
+            # close or other call can reach the browser while the tab is
+            # swapped. A call that timed out needs this most, since its tab
+            # may be the one stuck.
+            cancel = await renew_tab_after_call()
             hold_seconds = time.perf_counter() - hold_started
             logger.debug(
                 "Released browser lock for tool '%s' after %.3fs",
@@ -213,7 +228,15 @@ class SequentialToolExecutionMiddleware(Middleware):
             lease.release()
             # Hand the browser over now if someone is waiting, rather than
             # holding it for the rest of this process's lifetime.
+            # A handoff close holds back the same cancel and raises its own
+            # once the browser is gone; the one the renewal kept is the one
+            # the request's cancel scope can recognise.
             try:
                 await release_profile_if_idle_or_requested()
+            except asyncio.CancelledError:
+                if cancel is None:
+                    raise
             except Exception:
                 logger.debug("Profile handoff check failed", exc_info=True)
+            if cancel is not None:
+                raise cancel

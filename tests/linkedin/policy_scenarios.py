@@ -300,6 +300,11 @@ async def _person_sections_scenario() -> dict[str, Any]:
         for section in PERSON_SECTIONS
     ]
     page.script("evaluate:root_content", *roots)
+    # skills wheel-loads (issue #590): a list that never grows stops after 3 tries
+    page.script("evaluate:wheel_load_text_length", 100, 100, 100, 100)
+    # the main page settles: no lazy component fetch here, so it waits for the
+    # first one until 4 s, then needs one quiet second (1 read + 9 polls)
+    page.script("evaluate:settle_text_length", *([1500] * 10))
     _script_profile_target(page)
     page.declare_locator("main button", "show_more")
     page.declare_derived(
@@ -423,6 +428,47 @@ async def _dismiss_job_scenario() -> dict[str, Any]:
             result = await extractor.dismiss_job(**arguments)
     page.assert_clean()
     return recorder.trace({"method": "dismiss_job", "arguments": arguments}, result)
+
+
+def _save_control(*, save: int = 0, saved: int = 0) -> dict[str, Any]:
+    return {
+        "lang": "en",
+        "readable": True,
+        "bounded": True,
+        "save": save,
+        "saved": saved,
+        "applied": False,
+        "closed": False,
+    }
+
+
+async def _save_job_scenario(*, already_saved: bool) -> dict[str, Any]:
+    outcome = "already_saved" if already_saved else "saved"
+    recorder = TraceRecorder(f"save_job__{outcome}", _COMMON_ALLOWED)
+    clock = FakeClock(recorder)
+    page = _page(recorder)
+    posting = "https://www.linkedin.com/jobs/view/123/"
+    if already_saved:
+        page.goto_landings.append(posting)
+        page.script("evaluate:job_save_control", _save_control(saved=1))
+    else:
+        page.goto_landings.extend([posting, posting])
+        page.declare_locator("main button[data-mcp-save]", "save_control")
+        page.script(
+            "evaluate:job_save_control",
+            _save_control(save=1),
+            _save_control(saved=1),
+            # The reload has to show Saved too, and only that confirms it.
+            _save_control(saved=1),
+        )
+        page.script("save_control.click", None)
+    extractor = _extractor(page)
+    arguments = {"job_id": "123"}
+    async with boundaries(recorder, clock):
+        with recorder.context("save_job"):
+            result = await extractor.save_job(**arguments)
+    page.assert_clean()
+    return recorder.trace({"method": "save_job", "arguments": arguments}, result)
 
 
 async def _job_search_upgrade_scenario() -> dict[str, Any]:
@@ -1021,6 +1067,27 @@ async def _easy_apply_form_scenario() -> dict[str, Any]:
     )
 
 
+async def _submit_easy_apply_scenario() -> dict[str, Any]:
+    recorder = TraceRecorder("submit_easy_apply__closed", _COMMON_ALLOWED)
+    clock = FakeClock(recorder)
+    page = _page(recorder).script(
+        "evaluate:job_apply_signals",
+        {"easy_apply": False, "external_link": None, "applied": False, "closed": True},
+    )
+    extractor = _extractor(page)
+    arguments: dict[str, Any] = {
+        "job_id": "123",
+        "answers": {"First name": "Ada"},
+    }
+    async with boundaries(recorder, clock):
+        with recorder.context("submit_easy_apply"):
+            result = await extractor.submit_easy_apply(**arguments)
+    page.assert_clean()
+    return recorder.trace(
+        {"method": "submit_easy_apply", "arguments": arguments}, result
+    )
+
+
 async def _get_my_profile_scenario() -> dict[str, Any]:
     name = "get_my_profile__baseline"
     recorder = TraceRecorder(name, _COMMON_ALLOWED)
@@ -1028,6 +1095,9 @@ async def _get_my_profile_scenario() -> dict[str, Any]:
     page = _page(recorder)
     page.goto_landings.append("https://www.linkedin.com/in/ada-lovelace/")
     page.script("evaluate:root_content", _root("Own profile"))
+    # main page already loaded by the /in/me/ redirect: no tracker, the text
+    # alone must hold still for 3 s (1 read + 6 polls)
+    page.script("evaluate:settle_text_length", *([1500] * 7))
     _script_profile_target(page, profile_urn="ACoAA-self")
     extractor = _extractor(page)
     async with boundaries(recorder, clock):
@@ -1046,6 +1116,8 @@ async def _connect_scenario() -> dict[str, Any]:
     clock = FakeClock(recorder)
     page = _page(recorder)
     page.script("evaluate:root_content", _root("Own profile"))
+    # the profile main page settles first (1 read + 9 polls, see person sections)
+    page.script("evaluate:settle_text_length", *([1500] * 10))
     _script_profile_target(page, "unavailable")
     page.script(
         "evaluate:connection_action_signals",
@@ -1087,6 +1159,10 @@ async def _sidebar_scenario() -> dict[str, Any]:
     )
 
 
+# What the page reports for its zone: the zone message times are rendered in.
+PAGE_TIME_ZONE = {"id": "Europe/Berlin", "offsetMinutes": 60}
+
+
 async def _conversation_scenario(method: str) -> dict[str, Any]:
     name = f"{method}__baseline"
     recorder = TraceRecorder(name, _COMMON_ALLOWED)
@@ -1103,6 +1179,7 @@ async def _conversation_scenario(method: str) -> dict[str, Any]:
         )
     if method == "get_inbox":
         page.script("evaluate:inbox_row_summaries", [])
+    page.script("evaluate:page_time_zone", PAGE_TIME_ZONE)
     extractor = _extractor(page)
     async with boundaries(recorder, clock):
         with recorder.context(method, "conversation"):
@@ -1218,6 +1295,7 @@ async def _conversation_row_resolution_scenario() -> dict[str, Any]:
     page.script("wait_for_selector:conversation_rows", None)
     page.script("evaluate:inbox_row_summaries", [])
     page.script("evaluate:conversation_thread_refs", ROW_CLICK_STOPPED_OUTCOME)
+    page.script("evaluate:page_time_zone", PAGE_TIME_ZONE)
     extractor = _extractor(page)
     async with boundaries(recorder, clock):
         with recorder.context("get_inbox", "conversation"):
@@ -1266,6 +1344,7 @@ TOOL_FACADE_METHODS = {
     "connect_with_person",
     "dismiss_job",
     "extract_feed",
+    "save_job",
     "extract_page",
     "get_company_employees",
     "get_conversation",
@@ -1284,6 +1363,7 @@ TOOL_FACADE_METHODS = {
     "search_jobs",
     "search_people",
     "search_posts",
+    "submit_easy_apply",
     "send_message",
     "reply_to_conversation",
 }
@@ -1317,6 +1397,8 @@ async def build_policy_traces() -> dict[str, dict[str, Any]]:
         "job-search-metadata-upgrade.json": await _job_search_upgrade_scenario(),
         "saved-jobs.json": await _saved_jobs_scenario(),
         "dismiss-job.json": await _dismiss_job_scenario(),
+        "save-job.json": await _save_job_scenario(already_saved=False),
+        "save-job-already-saved.json": await _save_job_scenario(already_saved=True),
         "feed-stale.json": await _feed_stale_scenario(),
         "feed-response-success.json": await _feed_response_scenario(body_failure=False),
         "feed-response-failure.json": await _feed_response_scenario(body_failure=True),
@@ -1363,6 +1445,7 @@ async def build_policy_traces() -> dict[str, dict[str, Any]]:
         "read-job-description-missing.json": await _description_missing_scenario(),
         "job-apply-url.json": await _job_apply_scenario(),
         "easy-apply-form.json": await _easy_apply_form_scenario(),
+        "submit-easy-apply.json": await _submit_easy_apply_scenario(),
         "search-people.json": await _single_capture_facade_scenario("search_people"),
         "search-companies.json": await _single_capture_facade_scenario(
             "search_companies"

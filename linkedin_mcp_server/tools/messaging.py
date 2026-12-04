@@ -5,11 +5,12 @@ Provides inbox listing, conversation reading, message search, archiving,
 sending, and replying in an existing thread.
 """
 
+import json
 import logging
 from typing import Annotated, Any
 
 from fastmcp import Context, FastMCP
-from pydantic import Field
+from pydantic import BeforeValidator, Field
 
 from linkedin_mcp_server.config.schema import DEFAULT_TOOL_TIMEOUT_SECONDS
 from linkedin_mcp_server.core.exceptions import (
@@ -30,6 +31,25 @@ from linkedin_mcp_server.linkedin.identifiers import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _coerce_attachment_paths(value: Any) -> Any:
+    """Accept JSON-array strings from MCP clients that flatten nullable arrays."""
+    if not isinstance(value, str):
+        return value
+
+    text = value.strip()
+    if text.startswith("["):
+        try:
+            decoded = json.loads(text)
+        except ValueError:
+            return value
+        if isinstance(decoded, list):
+            return decoded
+    return value
+
+
+AttachmentPaths = Annotated[list[str], BeforeValidator(_coerce_attachment_paths)]
 
 
 def register_messaging_tools(
@@ -77,7 +97,9 @@ def register_messaging_tools(
         Returns:
             Dict with url, sections (inbox -> raw text), optional references, and
             optional section_errors (inbox -> why click-derived references are
-            incomplete).
+            incomplete). Times in the text are LinkedIn's clock and day
+            strings without a zone; time_zone ({id?, utc_offset}) names the
+            zone they are in, with utc_offset taken at the time of the read.
         """
         extractor = await get_ready_extractor(ctx, tool_name="get_inbox")
         logger.info("Fetching inbox (limit=%d)", limit)
@@ -156,6 +178,9 @@ def register_messaging_tools(
 
         Returns:
             Dict with url, sections (conversation -> raw text), and optional references.
+            Times in the text are LinkedIn's clock and day strings without a
+            zone; time_zone ({id?, utc_offset}) names the zone they are in,
+            with utc_offset taken at the time of the read.
         """
         if not linkedin_username and not thread_id:
             raise InvalidReferenceError(
@@ -220,7 +245,8 @@ def register_messaging_tools(
         {"url": str, "sections": {"search_results": raw_text}, "references": [...]}.
 
         Args:
-            keywords: Search keywords to filter conversations
+            keywords: Search keywords to filter conversations. Blank keywords
+                are refused.
             ctx: FastMCP context for progress reporting
             limit: Maximum number of search-result rows to enumerate as
                 conversation references (1-50, default 20). Each enumeration
@@ -230,8 +256,13 @@ def register_messaging_tools(
         Returns:
             Dict with url, sections (search_results -> raw text), optional
             references, and optional section_errors (search_results -> where
-            click-derived references stopped).
+            click-derived references stopped). Times in the text are
+            LinkedIn's clock and day strings without a zone; time_zone
+            ({id?, utc_offset}) names the zone they are in, with utc_offset
+            taken at the time of the read.
         """
+        if not keywords.strip():
+            raise InvalidReferenceError("keywords must not be blank")
         extractor = await get_ready_extractor(ctx, tool_name="search_conversations")
         logger.info("Searching conversations: keywords='%s', limit=%d", keywords, limit)
 
@@ -312,7 +343,7 @@ def register_messaging_tools(
         confirm_send: bool,
         ctx: Context,
         profile_urn: str | None = None,
-        attachment_paths: list[str] | None = None,
+        attachment_paths: AttachmentPaths | None = None,
     ) -> dict[str, Any]:
         """
         Compose and send a new message to a LinkedIn user.
@@ -457,7 +488,7 @@ def register_messaging_tools(
         message: str,
         confirm_send: bool,
         ctx: Context,
-        attachment_paths: list[str] | None = None,
+        attachment_paths: AttachmentPaths | None = None,
     ) -> dict[str, Any]:
         """
         Reply inside an existing LinkedIn messaging thread, InMail included.
@@ -566,7 +597,7 @@ def register_messaging_tools(
         message: str,
         confirm_send: bool,
         ctx: Context,
-        attachment_paths: list[str] | None = None,
+        attachment_paths: AttachmentPaths | None = None,
     ) -> dict[str, Any]:
         """Reply in an existing thread using the fork's original tool name.
 
