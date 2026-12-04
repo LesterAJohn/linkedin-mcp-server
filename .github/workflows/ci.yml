@@ -293,11 +293,14 @@ jobs:
       - name: Run tests
         env:
           DISPLAY: ":99"
-        # Do not disable pytest capture here. With xdist, the multi-megabyte
-        # interleaved stream can leave a worker blocked while reporting results.
-        run: >-
-          uv run pytest --cov --cov-report=term-missing -n auto --dist loadgroup
-          -o faulthandler_timeout=120 -v
+        # Keep the guardian probe out of the long-lived xdist workers. On Linux,
+        # its final pure unit test can inherit a worker whose process fixtures
+        # no longer settle, although the module passes in a fresh process.
+        run: |
+          uv run pytest --cov --cov-report= -n auto --dist loadgroup \
+            -o faulthandler_timeout=120 --ignore=tests/test_windows_guardian_probe.py -v
+          uv run pytest --cov --cov-append --cov-report=term-missing \
+            -o faulthandler_timeout=120 tests/test_windows_guardian_probe.py -v
 
       # Identity tests write first-navigation diagnostics here on GitHub
       # Actions. Always, so a red run keeps them.
