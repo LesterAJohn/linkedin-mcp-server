@@ -226,10 +226,9 @@ jobs:
   linux:
     name: Linux tests
     runs-on: ubuntu-latest
-    # Upstream's suite plus the FortisAI messaging and facade coverage exceeded
-    # both the former 35-minute cap and a measured 50-minute run before pytest
-    # could publish its result. Allow enough headroom for slower hosted runners.
-    timeout-minutes: 75
+    # Allow headroom for the full upstream and FortisAI suite on hosted runners.
+    # Individual hangs emit worker stacks after two minutes below.
+    timeout-minutes: 50
     # The camelCase read shims off, for the reason given at `windows-daemon`.
     env:
       FASTMCP_MCP_CAMELCASE_COMPAT: "false"
@@ -294,7 +293,11 @@ jobs:
       - name: Run tests
         env:
           DISPLAY: ":99"
-        run: uv run pytest --cov --cov-report=term-missing -n auto --dist loadgroup -v -s
+        # Do not disable pytest capture here. With xdist, the multi-megabyte
+        # interleaved stream can leave a worker blocked while reporting results.
+        run: >-
+          uv run pytest --cov --cov-report=term-missing -n auto --dist loadgroup
+          -o faulthandler_timeout=120 -v
 
       # Identity tests write first-navigation diagnostics here on GitHub
       # Actions. Always, so a red run keeps them.
