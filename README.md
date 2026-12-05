@@ -535,6 +535,13 @@ Open the full URL the command prints (it carries the access token) and sign in. 
 
 Keep the same host directory mounted at `/home/pwuser/.linkedin-mcp` on every later `docker run`, otherwise the server cannot find the session.
 
+**Keep the session files together.** When backing up or moving a saved session,
+let the login command finish and close the browser first. Keep the browser
+profile directory (normally `profile/`), `cookies.json`, and `source-state.json`
+as siblings from the same sign-in. Copying only the profile can make the server
+treat the session as invalid and ask you to sign in again. These files contain
+private session data; do not share them or commit them to version control.
+
 **Add to your MCP client's `mcpServers` configuration**
 
 **macOS / Linux (absolute path in JSON):**
